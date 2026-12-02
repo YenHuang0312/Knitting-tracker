@@ -3,9 +3,9 @@
 const KEY="knitting_little_days_v1", OLD_KEY="knit_tracker_v1";
 const $=id=>document.getElementById(id), now=()=>Date.now();
 const uid=()=>crypto.randomUUID?crypto.randomUUID():"id-"+now()+"-"+Math.random().toString(16).slice(2);
-const blank=()=>({version:2,activeProjectId:null,projects:[],sessions:[],crochetProjects:[],activeCrochetProjectId:null,activeCrochetPartId:null});
-function load(){try{let raw=localStorage.getItem(KEY);if(!raw)raw=localStorage.getItem(OLD_KEY);if(!raw)return blank();let d=JSON.parse(raw);return {...blank(),...d,projects:Array.isArray(d.projects)?d.projects:[],sessions:Array.isArray(d.sessions)?d.sessions:[],crochetProjects:Array.isArray(d.crochetProjects)?d.crochetProjects:[]};}catch(e){return blank();}}
-let db=load(), toastTimer=null, lastCalc=null;
+const blank=()=>({version:3,activeProjectId:null,projects:[],sessions:[],crochetProjects:[],activeCrochetProjectId:null,activeCrochetPartId:null,yarns:[],yarnTransactions:[]});
+function load(){try{let raw=localStorage.getItem(KEY);if(!raw)raw=localStorage.getItem(OLD_KEY);if(!raw)return blank();let d=JSON.parse(raw);return {...blank(),...d,projects:Array.isArray(d.projects)?d.projects:[],sessions:Array.isArray(d.sessions)?d.sessions:[],crochetProjects:Array.isArray(d.crochetProjects)?d.crochetProjects:[],yarns:Array.isArray(d.yarns)?d.yarns:[],yarnTransactions:Array.isArray(d.yarnTransactions)?d.yarnTransactions:[]};}catch(e){return blank();}}
+let db=load(), toastTimer=null, lastCalc=null, overviewProjectId=null;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function save(){localStorage.setItem(KEY,JSON.stringify(db));}
 function toast(s){$("toast").textContent=s;$("toast").classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").classList.remove("show"),2200);}
@@ -20,7 +20,35 @@ function projectSeconds(p){
  const live=t.running&&t.startedAt?(now()-t.startedAt)/1000:0;
  return saved+(+t.elapsed||0)+live;
 }
-function render(){if(!active()&&db.projects.length)db.activeProjectId=db.projects[0].id;renderActive();renderProjects();renderHistory();renderCrochet();}
+
+function projectPartCounts(p){
+ const counts=new Map();
+ db.sessions.filter(s=>belongsToProject(s,p)).forEach(s=>{
+  const part=String(s.part||"未指定部位").trim()||"未指定部位";
+  counts.set(part,(counts.get(part)||0)+(+s.rows||0));
+ });
+ const currentPart=String(p.currentPart||"前片").trim()||"未指定部位";
+ if((+p.currentRows||0)>0)counts.set(currentPart,(counts.get(currentPart)||0)+(+p.currentRows||0));
+ return [...counts.entries()].filter(([,rows])=>rows>0).sort((a,b)=>a[0].localeCompare(b[0],"zh-Hant"));
+}
+function renderOverviewStats(){
+ const select=$("overviewProjectSelect");
+ if(!db.projects.length){
+  select.innerHTML='<option value="">請先新增作品</option>';select.disabled=true;
+  $("overviewTotalTime").textContent="0 小時 0 分";
+  $("overviewPartCounts").innerHTML='<div class="empty-state">尚無作品紀錄，新增作品並開始計次後會顯示各部位統計。</div>';
+  overviewProjectId=null;return;
+ }
+ if(!db.projects.some(p=>p.id===overviewProjectId))overviewProjectId=active()?.id||db.projects[0].id;
+ select.innerHTML=db.projects.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+ select.disabled=false;select.value=overviewProjectId;
+ const p=db.projects.find(x=>x.id===overviewProjectId)||db.projects[0];
+ $("overviewTotalTime").textContent=duration(projectSeconds(p));
+ const parts=projectPartCounts(p);
+ $("overviewPartCounts").innerHTML=parts.length?parts.map(([name,rows])=>`<div class="overview-part-item"><span>${esc(name)}</span><b>${rows} 行／圈</b></div>`).join(""):'<div class="empty-state">這件作品目前還沒有部位計次紀錄。</div>';
+}
+
+function render(){if(!active()&&db.projects.length)db.activeProjectId=db.projects[0].id;renderActive();renderProjects();renderHistory();renderCrochet();renderYarnManagement();renderProjectYarnUsage();}
 function renderActive(){
  const p=active();$("activeProjectSelect").innerHTML=db.projects.length?db.projects.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join(""):'<option value="">請先新增作品</option>';
  if(p)$("activeProjectSelect").value=p.id;
@@ -36,25 +64,69 @@ function renderActive(){
  $("startTimer").disabled=!p||!!p.timer?.running;$("pauseTimer").disabled=!p||!p.timer?.running;
  $("timerStatus").textContent=p?.timer?.running?"正在計時":"尚未開始";
  $("timerDisplay").textContent=fmt(p?.timer?.running?(p.timer.elapsed||0)+(now()-p.timer.startedAt)/1000:p?.timer?.elapsed||0);
- $("totalTime").innerHTML=db.projects.length?db.projects.map(x=>`<span class="total-time-item"><span>${esc(x.name)}</span><b>${duration(projectSeconds(x))}</b></span>`).join(""):"尚無作品紀錄";
- $("totalRows").innerHTML=db.projects.length?db.projects.map(x=>`<span class="total-row-item"><span>${esc(x.name)}</span><b>${projectRows(x)} 行／圈</b></span>`).join(""):"尚無作品紀錄";
+ renderOverviewStats();
  const elapsed=Math.floor(p?.timer?.elapsed||0);
  if(p&&!p.timer?.running){$("timerStartHours").value=Math.floor(elapsed/3600);$("timerStartMinutes").value=Math.floor(elapsed%3600/60);}
  $("timerStartHours").disabled=!!p?.timer?.running;$("timerStartMinutes").disabled=!!p?.timer?.running;$("setTimerStart").disabled=!p||!!p.timer?.running;
  $("saveSession").disabled=!p;
 }
+function projectYarnSummary(projectId){
+ const totals=new Map();db.yarnTransactions.filter(t=>t.type==="usage"&&t.projectId===projectId).forEach(t=>totals.set(t.yarnId,(totals.get(t.yarnId)||0)+(+t.grams||0)));
+ return [...totals.entries()].map(([id,g])=>({name:db.yarns.find(y=>y.id===id)?.style||"已刪除的毛線",grams:g}));
+}
 function renderProjects(){
  const el=$("projectList");if(!db.projects.length){el.innerHTML='<div class="empty-state">尚無作品，先建立一件作品吧。</div>';return;}
- el.innerHTML=db.projects.map(p=>`<article class="project-card"><div class="section-heading"><h3>${esc(p.name)}</h3>${p.id===db.activeProjectId?'<span class="soft-pill">目前作品</span>':""}</div><p>${esc(p.mode||"棒針")} · ${esc(p.type||"")} · ${esc(p.yarn||"未填毛線")}</p><p>累積行數／圈數：<b>${projectRows(p)}</b>（未儲存 ${p.currentRows||0}）</p><p>累積編織時間：<b>${duration(projectSeconds(p))}</b></p><p>${p.needle?esc(p.needle)+" mm · ":""}${p.timer?.running?"計時中":""}</p><div class="project-actions"><button class="small-button" data-project-action="activate" data-id="${p.id}">設為目前</button><button class="small-button" data-project-action="edit" data-id="${p.id}">編輯</button><button class="small-button danger-text" data-project-action="delete" data-id="${p.id}">刪除</button></div></article>`).join("");
+ el.innerHTML=db.projects.map(p=>{const yarnSummary=projectYarnSummary(p.id);return `<article class="project-card"><div class="section-heading"><h3>${esc(p.name)}</h3>${p.id===db.activeProjectId?'<span class="soft-pill">目前作品</span>':""}</div><p>${esc(p.mode||"棒針")} · ${esc(p.type||"")} · ${esc(p.yarn||"未填毛線")}</p><p>累積行數／圈數：<b>${projectRows(p)}</b>（未儲存 ${p.currentRows||0}）</p><p>累積編織時間：<b>${duration(projectSeconds(p))}</b></p>${yarnSummary.length?`<p class="project-yarn-summary">作品用線：${yarnSummary.map(y=>`${esc(y.name)} ${grams(y.grams)}`).join("、")}</p>`:'<p class="project-yarn-summary">作品用線：尚未記錄</p>'}<p>${p.needle?esc(p.needle)+" mm · ":""}${p.timer?.running?"計時中":""}</p><div class="project-actions"><button class="small-button" data-project-action="activate" data-id="${p.id}">設為目前</button><button class="small-button" data-project-action="edit" data-id="${p.id}">編輯</button><button class="small-button danger-text" data-project-action="delete" data-id="${p.id}">刪除</button></div></article>`;}).join("");
 }
 function renderHistory(){
  const filter=$("historyFilter").value||"all";const list=[...db.sessions].filter(s=>filter==="all"||s.projectId===filter).sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
  $("historyFilter").innerHTML='<option value="all">所有作品</option>'+db.projects.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");$("historyFilter").value=filter;
  $("historyList").innerHTML=list.length?list.map(s=>`<article class="history-card"><div><b>${esc(s.projectName||"作品")} · ${esc(s.part||"未指定部位")}</b><p>${new Date(s.createdAt||Date.now()).toLocaleString("zh-TW",{hour12:false})}${s.note?" · "+esc(s.note):""}</p></div><b>${+s.rows||0} 行／圈<p>${fmt(+s.seconds||0)}</p></b></article>`).join(""):'<div class="empty-state">目前沒有編織歷史紀錄。</div>';
 }
+function yarnTransactionsFor(yarnId){return db.yarnTransactions.filter(t=>t.yarnId===yarnId);}
+function yarnUsedGrams(yarnId){return yarnTransactionsFor(yarnId).filter(t=>t.type==="usage").reduce((n,t)=>n+(+t.grams||0),0);}
+function yarnBalance(y){return Math.max(0,(+y.initialStockGrams||0)+yarnTransactionsFor(y.id).filter(t=>t.type==="stock_in").reduce((n,t)=>n+(+t.grams||0),0)-yarnUsedGrams(y.id));}
+function grams(n){return `${(+n||0).toFixed(1).replace(/\.0$/,'')} g`;}
+function renderYarnManagement(){
+ const list=$("yarnList"),count=$("yarnCount");if(!list)return;
+ count.textContent=`${db.yarns.length} 款`;
+ list.innerHTML=db.yarns.length?db.yarns.map(y=>{
+  const balance=yarnBalance(y),used=yarnUsedGrams(y.id),skeins=y.skeinWeight>0?balance/y.skeinWeight:0;
+  const recent=yarnTransactionsFor(y.id).filter(t=>t.type==="usage").sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).slice(0,3);
+  return `<article class="yarn-card"><div class="section-heading"><div><h3>${esc(y.style)}</h3><p>${[y.brand,y.color].filter(Boolean).map(esc).join(" · ")||"未填品牌／顏色"}</p></div><span class="soft-pill">${grams(balance)}</span></div><div class="yarn-metrics"><div><small>單顆重量</small><b>${grams(y.skeinWeight)}</b></div><div><small>剩餘約</small><b>${skeins.toFixed(2)} 顆</b></div><div><small>累積使用</small><b>${grams(used)}</b></div></div><div class="yarn-stock-track"><div style="width:${Math.max(0,Math.min(100,(+y.initialStockGrams+ yarnTransactionsFor(y.id).filter(t=>t.type==="stock_in").reduce((n,t)=>n+(+t.grams||0),0))>0?balance/(+y.initialStockGrams+yarnTransactionsFor(y.id).filter(t=>t.type==="stock_in").reduce((n,t)=>n+(+t.grams||0),0))*100:0))}%"></div></div>${y.notes?`<p class="yarn-note">${esc(y.notes)}</p>`:""}${recent.length?`<div class="yarn-recent"><small>最近使用</small>${recent.map(t=>`<p>${esc(t.projectName||"未命名作品")} · ${grams(t.grams)}</p>`).join("")}</div>`:""}<div class="project-actions"><button class="small-button" data-yarn-action="edit" data-id="${esc(y.id)}">編輯資料</button><button class="small-button danger-text" data-yarn-action="delete" data-id="${esc(y.id)}">刪除毛線</button></div></article>`;
+ }).join(""):'<div class="empty-state">尚未建立毛線資料。新增款式、單顆重量與庫存顆數後，就能在作品中記錄實際用量。</div>';
+ const options=db.yarns.map(y=>`<option value="${esc(y.id)}">${esc(y.style)}${y.color?`｜${esc(y.color)}`:""}（剩餘 ${grams(yarnBalance(y))}）</option>`).join("");
+ const usageSelect=$("usageYarnSelect"),restockSelect=$("restockYarnSelect");
+ const oldUsage=usageSelect.value,oldRestock=restockSelect.value;
+ usageSelect.innerHTML=options||'<option value="">請先新增毛線</option>';restockSelect.innerHTML=options||'<option value="">請先新增毛線</option>';
+ if(db.yarns.some(y=>y.id===oldUsage))usageSelect.value=oldUsage;
+ if(db.yarns.some(y=>y.id===oldRestock))restockSelect.value=oldRestock;
+ usageSelect.disabled=restockSelect.disabled=!db.yarns.length;
+ $("addYarnStock").disabled=!db.yarns.length;
+}
+function renderProjectYarnUsage(){
+ const projectSelect=$("usageProjectSelect");if(!projectSelect)return;
+ const old=projectSelect.value;projectSelect.innerHTML=db.projects.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")||'<option value="">請先新增作品</option>';
+ const selected=db.projects.find(p=>p.id===old)||active()||db.projects[0]||null;
+ if(selected)projectSelect.value=selected.id;
+ projectSelect.disabled=!selected;
+ $("addYarnUsage").disabled=!selected||!db.yarns.length;
+ const usageList=$("projectYarnUsageList");
+ if(!selected){usageList.innerHTML='<div class="empty-state">請先新增作品，再記錄作品使用的毛線重量。</div>';return;}
+ const records=db.yarnTransactions.filter(t=>t.type==="usage"&&t.projectId===selected.id).sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
+ usageList.innerHTML=records.length?records.map(t=>{const y=db.yarns.find(x=>x.id===t.yarnId);return `<div class="yarn-usage-row"><div><b>${esc(y?.style||t.yarnName||"已刪除的毛線")}</b><p>${esc(y?.color||"")}${t.note?` · ${esc(t.note)}`:""} · ${new Date(t.createdAt||Date.now()).toLocaleDateString("zh-TW")}</p></div><strong>${grams(t.grams)}</strong><button class="small-button danger-text" data-usage-delete="${esc(t.id)}" aria-label="刪除用線紀錄">刪除</button></div>`;}).join(""):'<div class="empty-state">這件作品尚無用線紀錄。</div>';
+}
+function resetYarnForm(){ $("yarnForm").reset();$("yarnId").value="";$("yarnStockSkeins").value="0";$("yarnFormTitle").textContent="新增毛線";$("yarnInitialStockWrap").classList.remove("hidden");$("yarnFormHint").textContent="新增時以「單顆重量 × 庫存顆數」作為初始庫存；之後使用作品用線紀錄扣除重量。";$("saveYarnBtn").textContent="儲存毛線";$("cancelYarnEdit").classList.add("hidden");}
 function tab(id){document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.tab===id));document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id===id));}
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 document.querySelectorAll("[data-goto]").forEach(b=>b.onclick=()=>tab(b.dataset.goto));
+$("yarnForm").onsubmit=e=>{e.preventDefault();const id=$("yarnId").value,old=db.yarns.find(y=>y.id===id);const weight=Number($("yarnSkeinWeight").value),style=$("yarnStyle").value.trim();if(!style||!(weight>0))return toast("請填寫毛線款式及有效的單顆重量");if(old){Object.assign(old,{style,brand:$("yarnBrand").value.trim(),color:$("yarnColor").value.trim(),skeinWeight:weight,notes:$("yarnNotes").value.trim()});toast("毛線資料已更新");}else{const skeins=Math.max(0,Number($("yarnStockSkeins").value)||0);db.yarns.push({id:uid(),style,brand:$("yarnBrand").value.trim(),color:$("yarnColor").value.trim(),skeinWeight:weight,initialStockGrams:weight*skeins,notes:$("yarnNotes").value.trim(),createdAt:now()});toast("毛線已加入庫存");}save();resetYarnForm();renderYarnManagement();renderProjectYarnUsage();};
+$("cancelYarnEdit").onclick=resetYarnForm;
+$("yarnList").onclick=e=>{const b=e.target.closest("[data-yarn-action]");if(!b)return;const y=db.yarns.find(x=>x.id===b.dataset.id);if(!y)return;if(b.dataset.yarnAction==="edit"){$("yarnId").value=y.id;$("yarnStyle").value=y.style;$("yarnBrand").value=y.brand||"";$("yarnColor").value=y.color||"";$("yarnSkeinWeight").value=y.skeinWeight;$("yarnNotes").value=y.notes||"";$("yarnFormTitle").textContent="編輯毛線資料";$("yarnInitialStockWrap").classList.add("hidden");$("yarnFormHint").textContent="編輯款式資料不會改變目前庫存；如需增加庫存，請使用下方「補充庫存」。";$("saveYarnBtn").textContent="更新毛線資料";$("cancelYarnEdit").classList.remove("hidden");$("yarnForm").scrollIntoView({behavior:"smooth",block:"start"});}else if(b.dataset.yarnAction==="delete"){const hasTx=db.yarnTransactions.some(t=>t.yarnId===y.id);if(hasTx){alert("這款毛線已有補貨或作品耗用紀錄，為避免庫存帳目失去關聯，目前不能刪除。可以保留資料，或先處理相關紀錄。");return;}if(confirm(`確定刪除「${y.style}」？`)){db.yarns=db.yarns.filter(x=>x.id!==y.id);save();renderYarnManagement();renderProjectYarnUsage();toast("毛線已刪除");}}};
+$("addYarnStock").onclick=()=>{const yarn=db.yarns.find(y=>y.id===$("restockYarnSelect").value),g=Number($("restockGrams").value);if(!yarn)return toast("請先選擇毛線款式");if(!(g>0))return toast("請輸入有效的補充重量");db.yarnTransactions.push({id:uid(),type:"stock_in",yarnId:yarn.id,yarnName:yarn.style,grams:g,createdAt:now()});save();$("restockGrams").value="";renderYarnManagement();toast(`已補充 ${grams(g)} 庫存`);};
+$("addYarnUsage").onclick=()=>{const p=db.projects.find(x=>x.id===$("usageProjectSelect").value),y=db.yarns.find(x=>x.id===$("usageYarnSelect").value),g=Number($("usageGrams").value);if(!p)return toast("請先新增作品");if(!y)return toast("請先新增毛線");if(!(g>0))return toast("請輸入有效的使用重量");const balance=yarnBalance(y);if(g>balance+0.0001)return toast(`庫存不足，目前只剩 ${grams(balance)}`);db.yarnTransactions.push({id:uid(),type:"usage",yarnId:y.id,yarnName:y.style,projectId:p.id,projectName:p.name,grams:g,note:$("usageNote").value.trim(),createdAt:now()});save();$("usageGrams").value="";$("usageNote").value="";renderYarnManagement();renderProjectYarnUsage();renderProjects();toast(`已記錄 ${p.name} 使用 ${grams(g)}，庫存已扣除`);};
+$("projectYarnUsageList").onclick=e=>{const b=e.target.closest("[data-usage-delete]");if(!b)return;const t=db.yarnTransactions.find(x=>x.id===b.dataset.usageDelete&&x.type==="usage");if(!t)return;if(confirm(`刪除此筆 ${grams(t.grams)} 用線紀錄？刪除後會將重量加回庫存。`)){db.yarnTransactions=db.yarnTransactions.filter(x=>x.id!==t.id);save();renderYarnManagement();renderProjectYarnUsage();renderProjects();toast("用線紀錄已刪除，庫存已回補");}};
+$("usageProjectSelect").onchange=renderProjectYarnUsage;
 $("settingsBtn").onclick=()=>$("settingsDialog").showModal();
 document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>$(b.dataset.close).close());
 function openProject(p=null){$("projectForm").reset();$("projectId").value=p?.id||"";$("projectDialogTitle").textContent=p?"編輯作品":"新增作品";$("projectName").value=p?.name||"";$("projectMode").value=p?.mode||"棒針";$("projectType").value=p?.type||"";$("projectNeedle").value=p?.needle||"";$("projectYarn").value=p?.yarn||"";$("projectNotes").value=p?.notes||"";$("projectDialog").showModal();}
@@ -62,8 +134,9 @@ $("addProjectBtn").onclick=$("homeAddProject").onclick=()=>openProject();
 $("projectForm").onsubmit=e=>{e.preventDefault();let id=$("projectId").value,old=db.projects.find(p=>p.id===id);let p={...(old||{id:uid(),currentRows:0,currentPart:"前片",timer:{elapsed:0,running:false}}),name:$("projectName").value.trim(),mode:$("projectMode").value,type:$("projectType").value.trim(),needle:$("projectNeedle").value,yarn:$("projectYarn").value.trim(),notes:$("projectNotes").value.trim()};if(old)db.projects=db.projects.map(x=>x.id===id?p:x);else{db.projects.push(p);db.activeProjectId=p.id;}save();$("projectDialog").close();render();toast("作品已儲存");};
 $("projectList").onclick=e=>{let b=e.target.closest("[data-project-action]");if(!b)return;let p=db.projects.find(x=>x.id===b.dataset.id);if(!p)return;if(b.dataset.projectAction==="activate"){db.activeProjectId=p.id;save();render();tab("home");}if(b.dataset.projectAction==="edit")openProject(p);if(b.dataset.projectAction==="delete"&&confirm(`刪除「${p.name}」及其歷史紀錄？`)){db.projects=db.projects.filter(x=>x.id!==p.id);db.sessions=db.sessions.filter(x=>x.projectId!==p.id);if(db.activeProjectId===p.id)db.activeProjectId=db.projects[0]?.id||null;save();render();}};
 $("activeProjectSelect").onchange=e=>{db.activeProjectId=e.target.value;save();renderActive();};
-$("homePart").onchange=e=>{let p=active();if(p){$("homePartCustom").value="";p.currentPart=e.target.value;save();$("currentPartPill").textContent=p.currentPart;}};
-$("homePartCustom").oninput=e=>{let p=active();if(!p)return;const custom=e.target.value.trim();if(custom){p.currentPart=custom;$("currentPartPill").textContent=custom;}else{p.currentPart=$("homePart").value;$("currentPartPill").textContent=p.currentPart;}save();};
+$("overviewProjectSelect").onchange=e=>{overviewProjectId=e.target.value;renderOverviewStats();};
+$("homePart").onchange=e=>{let p=active();if(p){$("homePartCustom").value="";p.currentPart=e.target.value;save();$("currentPartPill").textContent=p.currentPart;renderOverviewStats();}};
+$("homePartCustom").oninput=e=>{let p=active();if(!p)return;const custom=e.target.value.trim();if(custom){p.currentPart=custom;$("currentPartPill").textContent=custom;}else{p.currentPart=$("homePart").value;$("currentPartPill").textContent=p.currentPart;}save();renderOverviewStats();};
 $("setTimerStart").onclick=()=>{let p=active();if(!p)return toast("請先新增作品");if(p.timer?.running)return toast("請先暫停計時再調整起始時間");let h=Math.max(0,Math.min(999,Math.floor(Number($("timerStartHours").value)||0))),m=Math.max(0,Math.min(59,Math.floor(Number($("timerStartMinutes").value)||0)));p.timer={elapsed:h*3600+m*60,running:false};save();renderActive();toast(`起始時間已設定為 ${fmt(p.timer.elapsed)}`);};
 $("startTimer").onclick=()=>{let p=active();if(!p)return toast("請先新增作品");p.timer=p.timer||{elapsed:0,running:false};if(!p.timer.running){p.timer.running=true;p.timer.startedAt=now();save();renderActive();}};
 $("pauseTimer").onclick=()=>{let p=active();if(!p?.timer?.running)return;p.timer.elapsed=(p.timer.elapsed||0)+(now()-p.timer.startedAt)/1000;p.timer.running=false;delete p.timer.startedAt;save();renderActive();};
@@ -226,7 +299,7 @@ $("cYarn").onchange=()=>{let p=activeCProject();if(p){p.yarn=$("cYarn").value;sa
 function download(name,content,type){let blob=new Blob([content],{type}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $("exportBackup").onclick=()=>{download("knitting-studio-backup-"+new Date().toISOString().slice(0,10)+".json",JSON.stringify(db,null,2),"application/json");toast("備份檔已下載");};
 $("exportHistoryCsv").onclick=()=>{let rows=[["日期","作品","部位","行數／圈數","秒數"],...db.sessions.map(s=>[new Date(s.createdAt).toLocaleString("zh-TW"),s.projectName,s.part,s.rows,s.seconds])];let csv=rows.map(r=>r.map(x=>'"'+String(x??"").replace(/"/g,'""')+'"').join(",")).join("\r\n");download("knitting-history.csv","\ufeff"+csv,"text/csv;charset=utf-8");};
-$("importBackup").onchange=async e=>{let f=e.target.files?.[0];if(!f)return;try{let x=JSON.parse(await f.text());if(!Array.isArray(x.projects)||!Array.isArray(x.sessions))throw Error();if(!confirm("匯入會取代目前 App 所有資料，確定繼續？"))return;db={...blank(),...x};save();render();$("settingsDialog").close();toast("備份匯入完成");}catch(err){alert("備份格式不正確，請選擇本 App 匯出的 JSON。");}e.target.value="";};
+$("importBackup").onchange=async e=>{let f=e.target.files?.[0];if(!f)return;try{let x=JSON.parse(await f.text());if(!Array.isArray(x.projects)||!Array.isArray(x.sessions))throw Error();if(!confirm("匯入會取代目前 App 所有資料，確定繼續？"))return;db={...blank(),...x,yarns:Array.isArray(x.yarns)?x.yarns:[],yarnTransactions:Array.isArray(x.yarnTransactions)?x.yarnTransactions:[]};save();render();$("settingsDialog").close();toast("備份匯入完成");}catch(err){alert("備份格式不正確，請選擇本 App 匯出的 JSON。");}e.target.value="";};
 $("clearData").onclick=()=>{if(confirm("確定清除所有作品、織圖及紀錄？建議先備份。")){db=blank();save();render();$("settingsDialog").close();toast("資料已清除");}};
 setInterval(()=>{if(db.projects.some(p=>p.timer?.running)){renderActive();renderProjects();}},1000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)renderActive();});

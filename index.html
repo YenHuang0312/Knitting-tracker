@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="編織小日子">
-<meta name="description" content="棒針與鉤針織圖設計、編織計時及作品管理">
+<meta name="description" content="棒針與鉤針織圖設計、編織計時、作品管理及毛線庫存">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="styles.css">
@@ -24,6 +24,7 @@
   <button class="tab" data-tab="knitting">棒針織圖</button>
   <button class="tab" data-tab="crochet">鉤針織圖</button>
   <button class="tab" data-tab="projects">作品管理</button>
+  <button class="tab" data-tab="yarn">毛線庫存</button>
   <button class="tab" data-tab="history">歷史紀錄</button>
 </nav>
 
@@ -60,7 +61,14 @@
     <div class="counter"><button class="counter-control" id="minusRow">−</button><div class="counter-value"><strong id="rowCount">0</strong><span>ROWS / 行・圈</span></div><button class="counter-control plus" id="plusRow">＋</button></div>
     <div class="button-row"><button class="button secondary" data-add="5">＋5</button><button class="button secondary" data-add="10">＋10</button><button class="button primary" id="saveSession">儲存本次紀錄</button></div>
   </div>
-  <div class="stats-grid"><div class="card"><p class="eyebrow">TOTAL TIME</p><strong id="totalTime" class="total-time-breakdown">尚無作品紀錄</strong><span>各作品累積編織時間</span></div><div class="card"><p class="eyebrow">ROWS BY PROJECT</p><strong id="totalRows" class="total-row-breakdown">尚無作品紀錄</strong><span>各作品累積行數／圈數</span></div></div>
+  <div class="card overview-stats-card">
+    <div class="section-heading"><div><p class="eyebrow">PROJECT PROGRESS</p><h2>作品進度統計</h2></div><span class="soft-pill">依作品查看</span></div>
+    <label class="field-label" for="overviewProjectSelect">選擇作品</label>
+    <select id="overviewProjectSelect" aria-label="選擇要查看統計的作品"></select>
+    <div class="overview-total-time"><span>累積編織總時數</span><strong id="overviewTotalTime">0 小時 0 分</strong></div>
+    <div class="overview-parts-heading"><b>各部位計次合計</b><span>行／圈</span></div>
+    <div id="overviewPartCounts" class="overview-part-counts"><div class="empty-state">尚無作品紀錄</div></div>
+  </div>
 </section>
 
 <section id="knitting" class="page">
@@ -152,6 +160,45 @@
   <div class="page-heading"><p class="eyebrow">PROJECT LIBRARY</p><h2>作品管理</h2><p class="muted">棒針、鉤針作品與 Gauge 資料集中管理。</p></div>
   <div class="card"><button class="button primary full" id="addProjectBtn">＋ 新增一般作品</button></div>
   <div id="projectList" class="stack"></div>
+  <div class="card yarn-usage-card">
+    <div class="section-heading"><div><p class="eyebrow">YARN USAGE</p><h3>作品用線紀錄</h3></div><span class="soft-pill">自動扣庫存</span></div>
+    <label class="field-label" for="usageProjectSelect">選擇作品</label><select id="usageProjectSelect"></select>
+    <div class="two-columns">
+      <div><label class="field-label" for="usageYarnSelect">使用毛線</label><select id="usageYarnSelect"></select></div>
+      <div><label class="field-label" for="usageGrams">使用重量（g）</label><input id="usageGrams" type="number" min="0.1" step="0.1" placeholder="例如 85"></div>
+    </div>
+    <label class="field-label" for="usageNote">備註（選填）</label><input id="usageNote" maxlength="120" placeholder="例如：衣身主色、袖子">
+    <button class="button primary full" id="addYarnUsage">新增用線紀錄並扣除庫存</button>
+    <div id="projectYarnUsageList" class="stack compact-stack"><div class="empty-state">尚無用線紀錄。</div></div>
+  </div>
+</section>
+
+<section id="yarn" class="page">
+  <div class="page-heading"><p class="eyebrow">YARN INVENTORY</p><h2>毛線庫存管理</h2><p class="muted">記錄毛線款式、單顆重量、庫存顆數，並追蹤作品實際耗用重量。</p></div>
+  <form id="yarnForm" class="card form-card">
+    <input type="hidden" id="yarnId">
+    <div class="section-heading"><h3 id="yarnFormTitle">新增毛線</h3><button type="button" class="text-button hidden" id="cancelYarnEdit">取消編輯</button></div>
+    <label class="field-label" for="yarnStyle">毛線款式／名稱 *</label><input id="yarnStyle" required maxlength="80" placeholder="例如：維多利亞夏涼棉">
+    <div class="two-columns">
+      <div><label class="field-label" for="yarnBrand">品牌（選填）</label><input id="yarnBrand" maxlength="60" placeholder="例如：某某品牌"></div>
+      <div><label class="field-label" for="yarnColor">顏色（選填）</label><input id="yarnColor" maxlength="40" placeholder="例如：煙綠色"></div>
+      <div><label class="field-label" for="yarnSkeinWeight">單顆重量（g） *</label><input id="yarnSkeinWeight" type="number" min="0.1" step="0.1" required placeholder="例如 50"></div>
+      <div id="yarnInitialStockWrap"><label class="field-label" for="yarnStockSkeins">目前庫存（顆） *</label><input id="yarnStockSkeins" type="number" min="0" step="0.1" value="0" required placeholder="例如 6"></div>
+    </div>
+    <label class="field-label" for="yarnNotes">備註（選填）</label><input id="yarnNotes" maxlength="160" placeholder="例如：棉 100%、線材批號">
+    <p class="helper" id="yarnFormHint">新增時以「單顆重量 × 庫存顆數」作為初始庫存；之後使用作品用線紀錄扣除重量。</p>
+    <button class="button primary full" type="submit" id="saveYarnBtn">儲存毛線</button>
+  </form>
+  <div class="card">
+    <div class="section-heading"><div><p class="eyebrow">RESTOCK</p><h3>補充庫存</h3></div></div>
+    <div class="two-columns">
+      <div><label class="field-label" for="restockYarnSelect">毛線款式</label><select id="restockYarnSelect"></select></div>
+      <div><label class="field-label" for="restockGrams">補充重量（g）</label><input id="restockGrams" type="number" min="0.1" step="0.1" placeholder="例如 100"></div>
+    </div>
+    <button class="button secondary full" id="addYarnStock">新增庫存重量</button>
+  </div>
+  <div class="section-heading page-title-row"><h3>毛線清單</h3><span class="soft-pill" id="yarnCount">0 款</span></div>
+  <div id="yarnList" class="stack"></div>
 </section>
 
 <section id="history" class="page">
@@ -180,7 +227,7 @@
   <label class="button secondary full file-label">匯入備份 JSON<input id="importBackup" type="file" accept="application/json,.json" hidden></label>
   <button class="button secondary full" id="exportHistoryCsv">匯出歷史 CSV</button>
   <div class="divider"></div><button class="button danger full" id="clearData">清除所有資料</button>
-  <p class="version-note">Knitting & Crochet Studio · Version 2.0</p>
+  <p class="version-note">Knitting & Crochet Studio · Version 2.5</p>
 </div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
